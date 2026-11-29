@@ -1,4 +1,4 @@
-/* Kartu habit: kalender bulanan, tombol selesai penuh, dan catat hari lalu. Dimuat setelah script utama. */
+/* Kartu habit: kalender bulanan, tombol selesai penuh, catat hari lalu, dan olahraga/Hevy CSV. Dimuat setelah script utama. */
 (() => {
   const css = document.createElement('style');
   css.textContent = `
@@ -69,6 +69,255 @@
       <button class="ed" aria-label="Ubah habit" onclick="habitForm(${h.id})">${icon('pencil', 15)}</button></div>${cal(h)}${act}</div>`;
   };
 
+  /* Olahraga: catat manual + import CSV Hevy */
+  const MONTHS = {
+    jan: 1, january: 1, januari: 1, feb: 2, february: 2, februari: 2,
+    mar: 3, march: 3, maret: 3, apr: 4, april: 4, may: 5, mei: 5,
+    jun: 6, june: 6, juni: 6, jul: 7, july: 7, juli: 7,
+    aug: 8, august: 8, agu: 8, agt: 8, agustus: 8, sep: 9, sept: 9, september: 9,
+    oct: 10, october: 10, okt: 10, oktober: 10, nov: 11, november: 11,
+    dec: 12, december: 12, des: 12, desember: 12,
+  };
+
+  function parseCsvRows(text) {
+    const src = String(text || '').replace(/^\uFEFF/, '');
+    const rows = [];
+    let row = [], cur = '', inQ = false;
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (inQ) {
+        if (ch === '"') {
+          if (src[i + 1] === '"') { cur += '"'; i++; }
+          else inQ = false;
+        } else cur += ch;
+      } else if (ch === '"') {
+        inQ = true;
+      } else if (ch === ',') {
+        row.push(cur); cur = '';
+      } else if (ch === '\r' || ch === '\n') {
+        if (ch === '\r' && src[i + 1] === '\n') i++;
+        row.push(cur); cur = '';
+        if (row.some(c => c !== '')) rows.push(row);
+        row = [];
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur !== '' || row.length) {
+      row.push(cur);
+      if (row.some(c => c !== '')) rows.push(row);
+    }
+    return rows;
+  }
+
+  const pad2 = n => String(n).padStart(2, '0');
+  function toParsed(y, m, d, hh = 0, mm = 0) {
+    if (y < 1990 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    return { date: `${y}-${pad2(m)}-${pad2(d)}`, hhmm: `${pad2(hh)}:${pad2(mm)}`, ms: Date.UTC(y, m - 1, d, hh, mm) };
+  }
+
+  function parseHevyTime(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    let m = s.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(AM|PM))?)?/i);
+    if (m) {
+      const mon = MONTHS[m[2].toLowerCase()];
+      if (mon) {
+        let hh = +(m[4] || 0), mm = +(m[5] || 0);
+        if (m[6]) {
+          const ap = m[6].toUpperCase();
+          if (ap === 'PM' && hh < 12) hh += 12;
+          if (ap === 'AM' && hh === 12) hh = 0;
+        }
+        return toParsed(+m[3], mon, +m[1], hh, mm);
+      }
+    }
+    m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2}))?/);
+    if (m) return toParsed(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0));
+    m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[,\s]+(\d{1,2}):(\d{2}))?/);
+    if (m) return toParsed(+m[3], +m[2], +m[1], +(m[4] || 0), +(m[5] || 0));
+    const dt = new Date(s);
+    if (!Number.isNaN(dt.getTime())) {
+      return toParsed(dt.getFullYear(), dt.getMonth() + 1, dt.getDate(), dt.getHours(), dt.getMinutes());
+    }
+    return null;
+  }
+
+  function parseHevyCsv(text) {
+    const rows = parseCsvRows(text);
+    if (rows.length < 2) return [];
+    const hdr = rows[0].map(h => h.trim().toLowerCase());
+    const idx = name => hdr.indexOf(name);
+    const iTitle = idx('title'), iStart = idx('start_time'), iEnd = idx('end_time'), iDurSec = idx('duration_seconds');
+    if (iStart < 0) throw new Error('Kolom start_time tidak ditemukan. Pastikan file adalah CSV export dari Hevy.');
+
+    const map = new Map();
+    for (let r = 1; r < rows.length; r++) {
+      const cols = rows[r];
+      const startRaw = (cols[iStart] || '').trim();
+      if (!startRaw) continue;
+      const start = parseHevyTime(startRaw);
+      if (!start) continue;
+
+      const title = ((iTitle >= 0 ? cols[iTitle] : '') || 'Latihan Hevy').trim() || 'Latihan Hevy';
+      const end = iEnd >= 0 ? parseHevyTime(cols[iEnd]) : null;
+      const sec = iDurSec >= 0 ? (parseFloat(cols[iDurSec]) || 0) : 0;
+      const k = `${start.date}_${start.hhmm}_${title.toLowerCase()}`;
+
+      let item = map.get(k);
+      if (!item) {
+        const durFromRange = end && end.ms > start.ms ? Math.max(1, Math.round((end.ms - start.ms) / 60000)) : 0;
+        const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'workout';
+        item = {
+          date: start.date,
+          title,
+          duration_min: durFromRange,
+          calories: 0,
+          source: 'Hevy',
+          start_time: start.hhmm,
+          ext_id: `hevy_${start.date}_${start.hhmm.replace(':', '')}_${slug}`,
+          _secSum: 0,
+        };
+        map.set(k, item);
+      }
+      item._secSum += sec;
+    }
+
+    return [...map.values()]
+      .map(({ _secSum, ...w }) => ({
+        ...w,
+        duration_min: w.duration_min || (_secSum > 0 ? Math.max(1, Math.round(_secSum / 60)) : 0),
+      }))
+      .sort((a, b) => (b.date + b.start_time).localeCompare(a.date + a.start_time));
+  }
+
+  let parsedAll = [];
+  function filteredHevy() {
+    const days = +($('#hv-days')?.value ?? 90);
+    if (!days) return parsedAll;
+    const minDate = addDays(today(), -days);
+    return parsedAll.filter(w => w.date >= minDate);
+  }
+  function renderHevyPreview() {
+    const el = $('#hv-prev'), btn = $('#hv-go');
+    if (!el || !btn) return;
+    if (!parsedAll.length) { el.innerHTML = ''; btn.disabled = true; btn.textContent = 'Impor latihan'; return; }
+    const list = filteredHevy();
+    btn.disabled = !list.length;
+    btn.textContent = list.length ? `Impor ${list.length} latihan` : 'Tidak ada data di rentang ini';
+    const sample = list.slice(0, 3).map(w => `<li>${fmt(w.date)} — <b>${esc(w.title)}</b> (${w.duration_min} mnt)</li>`).join('');
+    el.innerHTML = `<div class="card" style="margin:12px 0 0;background:var(--bg)">
+      <b>${list.length} sesi latihan siap diimpor</b>
+      <div class="mut">Total terbaca di file: ${parsedAll.length} sesi (duplikat otomatis dilewati).</div>
+      ${sample ? `<ul style="margin:8px 0 0 18px;padding:0;font-size:14px">${sample}</ul>` : ''}
+    </div>`;
+  }
+
+  window.hevyImportForm = () => {
+    parsedAll = [];
+    $('#panel').innerHTML = `<h2>Import CSV Hevy</h2>
+    <div class="mut" style="margin-bottom:12px">
+      1. Di aplikasi Hevy, buka <b>Profile → Settings → Export &amp; Import Data → Export Workouts</b> untuk unduh <code>workouts.csv</code>.<br>
+      2. Pilih file <code>workouts.csv</code> di bawah. Habit olahraga hari terkait akan otomatis ikut tercentang.
+    </div>
+    <input id="hv-file" type="file" style="padding:10px">
+    <div class="lab">Rentang waktu yang diimpor</div>
+    <select id="hv-days">
+      <option value="30">30 hari terakhir</option>
+      <option value="90" selected>90 hari terakhir</option>
+      <option value="0">Semua riwayat di file</option>
+    </select>
+    <div id="hv-prev"></div>
+    <div id="hv-err" style="color:var(--warn);margin-top:8px;font-size:14px"></div>
+    <div class="row" style="margin-top:18px">
+      <button type="button" id="hv-go" class="p sp" disabled onclick="hevyImportSave()">Impor latihan</button>
+      <button type="button" onclick="closeSheet()">Batal</button>
+    </div>`;
+
+    $('#hv-file').addEventListener('change', async (e) => {
+      $('#hv-err').textContent = '';
+      parsedAll = [];
+      const f = e.target.files?.[0];
+      if (!f) return renderHevyPreview();
+      try {
+        parsedAll = parseHevyCsv(await f.text());
+        if (!parsedAll.length) $('#hv-err').textContent = 'Tidak ada baris latihan yang valid di file CSV tersebut.';
+      } catch (err) {
+        $('#hv-err').textContent = err.message || 'Gagal membaca file CSV.';
+      }
+      renderHevyPreview();
+    });
+    $('#hv-days').addEventListener('change', renderHevyPreview);
+    $('#sheet').hidden = false;
+  };
+
+  window.hevyImportSave = async () => {
+    const list = filteredHevy();
+    if (!list.length) return;
+    const btn = $('#hv-go');
+    btn.disabled = true;
+    btn.textContent = 'Menyimpan...';
+    $('#hv-err').textContent = '';
+    try {
+      for (let i = 0; i < list.length; i += 200) {
+        await api('POST', 'workouts', { workouts: list.slice(i, i + 200) });
+      }
+      closeSheet();
+      await load();
+    } catch (err) {
+      $('#hv-err').textContent = err.message || 'Gagal mengimpor data.';
+      btn.disabled = false;
+      renderHevyPreview();
+    }
+  };
+
+  window.workoutForm = () => {
+    const d = typeof selDate === 'string' && selDate ? selDate : today();
+    $('#panel').innerHTML = `<h2>Catat olahraga</h2>
+    <input id="wf-title" placeholder="Jenis latihan (misal Push Day, Lari)" autocomplete="off">
+    <div class="lab">Tanggal &amp; durasi</div>
+    <div class="grid">
+      <input id="wf-date" type="date" value="${d}">
+      <input id="wf-dur" type="number" min="0" placeholder="Durasi (menit)" value="45">
+    </div>
+    <input id="wf-cal" type="number" min="0" placeholder="Kalori terbakar (opsional, kkal)">
+    <div id="wf-err" style="color:var(--warn);margin-top:8px;font-size:14px"></div>
+    <div class="row" style="margin-top:18px">
+      <button type="button" id="wf-go" class="p sp" onclick="workoutSave()">Simpan</button>
+      <button type="button" onclick="closeSheet()">Batal</button>
+    </div>`;
+    $('#sheet').hidden = false;
+    setTimeout(() => $('#wf-title').focus(), 60);
+  };
+
+  window.workoutSave = async () => {
+    const title = $('#wf-title').value.trim();
+    if (!title) return $('#wf-title').focus();
+    const btn = $('#wf-go');
+    btn.disabled = true;
+    btn.textContent = 'Menyimpan...';
+    $('#wf-err').textContent = '';
+    try {
+      const date = $('#wf-date').value || today();
+      const duration_min = Math.max(0, Math.round(+$('#wf-dur').value || 0));
+      const calories = Math.max(0, Math.round(+$('#wf-cal').value || 0));
+      await api('POST', 'workouts', {
+        date,
+        title,
+        duration_min,
+        calories,
+        source: 'Manual',
+        ext_id: `${date}_manual_${Date.now()}`,
+      });
+      closeSheet();
+      await load();
+    } catch (err) {
+      $('#wf-err').textContent = err.message || 'Gagal menyimpan catatan olahraga.';
+      btn.disabled = false;
+      btn.textContent = 'Simpan';
+    }
+  };
+
   drawHabit = () => {
     const hs = S.habits, d = selDate, t = today(), n = hs.filter(h => isDone(h, d)).length, pct = hs.length ? n / hs.length * 100 : 0;
     const Name = S.me.split('@')[0].replace(/^./, c => c.toUpperCase());
@@ -88,7 +337,7 @@
     <div class="mh"><button aria-label="Bulan sebelumnya" onclick="hMonth(-1)">‹</button><b class="sp">${monthLabel(calMonth)}</b><button aria-label="Bulan berikutnya" onclick="hMonth(1)" ${calMonth >= thisMonth() ? 'disabled' : ''}>›</button></div>
     ${hs.length ? '' : '<div class="card" style="margin-top:14px"><b>Belum ada habit</b><div class="mut" style="margin-top:4px">Tekan tombol + di pojok kanan bawah untuk membuat, misalnya minum kreatin.</div></div>'}
     ${groups}${dn.length ? `<div class="gl">Selesai</div><div class="hgrid">${dn.map(h => hcard(h)).join('')}</div>` : ''}
-    <div class="row" style="margin-top:28px;margin-bottom:10px;flex-wrap:wrap"><h2 class="sp" style="margin:0">Olahraga</h2><button onclick="workoutForm()">+ Catat</button><button class="p" onclick="hevyImportForm()">Import Hevy CSV</button></div><div class="duo">${workoutChart()}</div>${workoutTable(10)}`;
+    <div class="row" style="margin-top:28px;margin-bottom:10px;flex-wrap:wrap"><h2 class="sp" style="margin:0">Olahraga</h2><button type="button" onclick="workoutForm()">+ Catat</button><button type="button" class="p" onclick="hevyImportForm()">Import Hevy CSV</button></div><div class="duo">${workoutChart()}</div>${workoutTable(10)}`;
     const st = $('#dstrip'); if (st) st.scrollLeft = stripLeft == null ? st.scrollWidth : stripLeft;
   };
 
