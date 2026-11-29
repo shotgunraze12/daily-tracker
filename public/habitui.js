@@ -88,7 +88,7 @@
     <div class="mh"><button aria-label="Bulan sebelumnya" onclick="hMonth(-1)">‹</button><b class="sp">${monthLabel(calMonth)}</b><button aria-label="Bulan berikutnya" onclick="hMonth(1)" ${calMonth >= thisMonth() ? 'disabled' : ''}>›</button></div>
     ${hs.length ? '' : '<div class="card" style="margin-top:14px"><b>Belum ada habit</b><div class="mut" style="margin-top:4px">Tekan tombol + di pojok kanan bawah untuk membuat, misalnya minum kreatin.</div></div>'}
     ${groups}${dn.length ? `<div class="gl">Selesai</div><div class="hgrid">${dn.map(h => hcard(h)).join('')}</div>` : ''}
-    <h2 style="margin-top:28px">Olahraga</h2><div class="duo">${workoutChart()}</div>${workoutTable(5)}`;
+  <div class="row" style="margin-top:28px;margin-bottom:10px;flex-wrap:wrap"><h2 class="sp" style="margin:0">Olahraga</h2><button onclick="workoutForm()">+ Catat</button><button class="p" onclick="hevyImportForm()">Import Hevy CSV</button></div><div class="duo">${workoutChart()}</div>${workoutTable(10)}`;
     const st = $('#dstrip'); if (st) st.scrollLeft = stripLeft == null ? st.scrollWidth : stripLeft;
   };
 
