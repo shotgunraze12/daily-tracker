@@ -87,6 +87,16 @@ async function ensureWorkoutsTable(db) {
       )`
     )
     .run();
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS workout_proofs (
+        workout_id INTEGER PRIMARY KEY,
+        email TEXT NOT NULL,
+        image TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`
+    )
+    .run();
 }
 
 function normalizeWorkout(raw) {
@@ -98,7 +108,9 @@ function normalizeWorkout(raw) {
   const startTime = String(raw?.start_time || '').trim();
   const explicitExt = String(raw?.ext_id || '').trim().slice(0, 120);
   const extId = explicitExt || (startTime ? (date + '_' + startTime) : (date + '_' + title.toLowerCase() + '_' + durationMin));
-  return { date, title, durationMin, calories, source, extId };
+  const rawImg = String(raw?.proof_image || '').trim();
+  const proofImage = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawImg) && rawImg.length <= 450000 ? rawImg : '';
+  return { date, title, durationMin, calories, source, extId, proofImage };
 }
 
 async function runBatched(db, stmts, size = 50) {
@@ -122,6 +134,22 @@ async function saveWorkouts(db, email, rows) {
        source = excluded.source`
   );
   await runBatched(db, list.map((w) => upsertWorkout.bind(email, w.date, w.title, w.durationMin, w.calories, w.source, w.extId)));
+
+  const withProof = list.filter((w) => w.proofImage);
+  if (withProof.length) {
+    const now = new Date().toISOString();
+    const upsertProof = db.prepare(
+      `INSERT INTO workout_proofs (workout_id, email, image, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(workout_id) DO UPDATE SET image = excluded.image, created_at = excluded.created_at`
+    );
+    const proofStmts = [];
+    for (const w of withProof) {
+      const row = await db.prepare('SELECT id FROM workouts WHERE email = ? AND ext_id = ?').bind(email, w.extId).first();
+      if (row?.id) proofStmts.push(upsertProof.bind(row.id, email, w.proofImage, now));
+    }
+    if (proofStmts.length) await runBatched(db, proofStmts);
+  }
 
   const matchedHabits = (
     await db
@@ -255,9 +283,61 @@ async function handleApi(request, env, pathParts) {
           .bind(since, email)
           .all()
       ).results;
-      const workouts = (await db.prepare('SELECT * FROM workouts ORDER BY date DESC, id DESC LIMIT 60').all()).results;
+      const workouts = (
+        await db
+          .prepare(
+            `SELECT w.*, CASE WHEN p.workout_id IS NOT NULL THEN 1 ELSE 0 END AS has_proof
+             FROM workouts w
+             LEFT JOIN workout_proofs p ON p.workout_id = w.id
+             ORDER BY w.date DESC, w.id DESC LIMIT 60`
+          )
+          .all()
+      ).results;
       const recipes = (await db.prepare('SELECT id, name, categories, instructions, serves, calories_per_serve FROM recipes WHERE owner IN ("*", ?) ORDER BY name').bind(email).all()).results;
       return json({ me: email, items, habits, logs, workouts, recipes });
+    }
+
+    if (res === 'workout-ocr' && method === 'POST') {
+      const apiKey = String(env.GEMINI_API_KEY || '').trim();
+      const rawImg = String(body.image || '').trim();
+      const m = rawImg.match(/^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=]+)$/i);
+      if (!apiKey || !m || rawImg.length > 450000) {
+        return json({ ok: true, manual: true });
+      }
+      try {
+        const todayWib = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+        const prompt = `Extract workout summary from this screenshot. Today is ${todayWib}. Return ONLY valid JSON with keys: title (string, concise workout name in Indonesian/English), date (YYYY-MM-DD, use ${todayWib} if unclear), duration_min (integer minutes, 0 if unclear), calories (integer kcal, 0 if not shown).`;
+        const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: m[1].toLowerCase(), data: m[2] } }] }],
+            generationConfig: { responseMimeType: 'application/json' },
+          }),
+        });
+        if (!resp.ok) return json({ ok: true, manual: true });
+        const data = await resp.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const parsed = JSON.parse(text);
+        return json({
+          ok: true,
+          parsed: {
+            title: String(parsed?.title || '').trim().slice(0, 120),
+            date: cleanDate(parsed?.date || todayWib),
+            duration_min: cleanNum(parsed?.duration_min),
+            calories: cleanNum(parsed?.calories),
+          },
+        });
+      } catch {
+        return json({ ok: true, manual: true });
+      }
+    }
+
+    if (res === 'workouts' && id && method === 'GET') {
+      await ensureWorkoutsTable(db);
+      const row = await db.prepare('SELECT image FROM workout_proofs WHERE workout_id = ?').bind(Number(id)).first();
+      if (!row) return json({ error: 'Bukti screenshot tidak ditemukan.' }, 404);
+      return json({ image: row.image });
     }
 
     if (res === 'workouts' && method === 'POST') {
@@ -265,12 +345,21 @@ async function handleApi(request, env, pathParts) {
       if (!list.length || list.length > 500) {
         return json({ error: 'Jumlah latihan tidak valid (maksimal 500 per impor).' }, 400);
       }
+      if (!body.workouts && body.proof_image && !/^data:image\/(png|jpe?g|webp);base64,/i.test(String(body.proof_image))) {
+        return json({ error: 'Format gambar bukti tidak valid.' }, 400);
+      }
       const { synced, auto_checked } = await saveWorkouts(db, email, list);
       return json({ ok: true, count: synced.length, auto_checked });
     }
 
     if (res === 'workouts' && id && method === 'DELETE') {
-      await db.prepare('DELETE FROM workouts WHERE id = ? AND email = ?').bind(Number(id), email).run();
+      const w = await db.prepare('SELECT id FROM workouts WHERE id = ? AND email = ?').bind(Number(id), email).first();
+      if (w) {
+        await db.batch([
+          db.prepare('DELETE FROM workout_proofs WHERE workout_id = ?').bind(w.id),
+          db.prepare('DELETE FROM workouts WHERE id = ?').bind(w.id),
+        ]);
+      }
       return json({ ok: true });
     }
 
