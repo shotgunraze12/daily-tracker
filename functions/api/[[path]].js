@@ -89,6 +89,72 @@ async function ensureWorkoutsTable(db) {
     .run();
 }
 
+function normalizeWorkout(raw) {
+  const date = cleanDate(raw?.date);
+  const title = String(raw?.title || 'Strength Training').trim().slice(0, 120) || 'Strength Training';
+  const durationMin = cleanNum(raw?.duration_min ?? raw?.duration);
+  const calories = cleanNum(raw?.calories);
+  const source = String(raw?.source || 'Hevy').trim().slice(0, 40) || 'Hevy';
+  const startTime = String(raw?.start_time || '').trim();
+  const explicitExt = String(raw?.ext_id || '').trim().slice(0, 120);
+  const extId = explicitExt || (startTime ? (date + '_' + startTime) : (date + '_' + title.toLowerCase() + '_' + durationMin));
+  return { date, title, durationMin, calories, source, extId };
+}
+
+async function runBatched(db, stmts, size = 50) {
+  for (let i = 0; i < stmts.length; i += size) {
+    await db.batch(stmts.slice(i, i + size));
+  }
+}
+
+async function saveWorkouts(db, email, rows) {
+  await ensureWorkoutsTable(db);
+  const list = rows.map(normalizeWorkout);
+  if (!list.length) return { synced: [], auto_checked: 0 };
+
+  const upsertWorkout = db.prepare(
+    `INSERT INTO workouts (email, date, title, duration_min, calories, source, ext_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(email, ext_id) DO UPDATE SET
+       title = excluded.title,
+       duration_min = excluded.duration_min,
+       calories = excluded.calories,
+       source = excluded.source`
+  );
+  await runBatched(db, list.map((w) => upsertWorkout.bind(email, w.date, w.title, w.durationMin, w.calories, w.source, w.extId)));
+
+  const matchedHabits = (
+    await db
+      .prepare(
+        `SELECT id, kind, target FROM habits
+         WHERE owner IN ('*', ?)
+           AND (LOWER(name) LIKE '%olahraga%' OR LOWER(name) LIKE '%workout%' OR LOWER(name) LIKE '%gym%' OR LOWER(name) LIKE '%latihan%')`
+      )
+      .bind(email)
+      .all()
+  ).results;
+
+  if (matchedHabits.length) {
+    const maxDurByDate = new Map();
+    for (const w of list) {
+      maxDurByDate.set(w.date, Math.max(maxDurByDate.get(w.date) || 0, w.durationMin || 0));
+    }
+    const upsertLog = db.prepare(
+      'INSERT INTO logs (habit_id, email, date, value) VALUES (?,?,?,?) ON CONFLICT(habit_id, email, date) DO UPDATE SET value = excluded.value'
+    );
+    const logStmts = [];
+    for (const [date, maxDur] of maxDurByDate.entries()) {
+      for (const h of matchedHabits) {
+        const val = h.kind === 'count' ? Math.max(h.target || 1, maxDur || 1) : 1;
+        logStmts.push(upsertLog.bind(h.id, email, date, val));
+      }
+    }
+    if (logStmts.length) await runBatched(db, logStmts);
+  }
+
+  return { synced: list, auto_checked: matchedHabits.length };
+}
+
 async function ensureRecipesTable(db) {
   await db
     .prepare(
@@ -135,51 +201,10 @@ async function handleApi(request, env, pathParts) {
       return json({ error: 'Email tidak terdaftar di USERS.' }, 400);
     }
 
-    const date = cleanDate(body.date);
-    const title = String(body.title || 'Strength Training').trim() || 'Strength Training';
-    const durationMin = cleanNum(body.duration_min ?? body.duration);
-    const calories = cleanNum(body.calories);
-    const source = String(body.source || 'Hevy').trim() || 'Hevy';
-    const startTime = String(body.start_time || '').trim();
-    const extId = startTime ? (date + '_' + startTime) : (date + '_' + title.toLowerCase() + '_' + durationMin);
-
     try {
-      await ensureWorkoutsTable(db);
-      await db
-        .prepare(
-          `INSERT INTO workouts (email, date, title, duration_min, calories, source, ext_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(email, ext_id) DO UPDATE SET
-             title = excluded.title,
-             duration_min = excluded.duration_min,
-             calories = excluded.calories,
-             source = excluded.source`
-        )
-        .bind(email, date, title, durationMin, calories, source, extId)
-        .run();
-
-      const matchedHabits = (
-        await db
-          .prepare(
-            `SELECT id, kind, target FROM habits
-             WHERE owner IN ('*', ?)
-               AND (LOWER(name) LIKE '%olahraga%' OR LOWER(name) LIKE '%workout%' OR LOWER(name) LIKE '%gym%' OR LOWER(name) LIKE '%latihan%')`
-          )
-          .bind(email)
-          .all()
-      ).results;
-
-      for (const h of matchedHabits) {
-        const val = h.kind === 'count' ? Math.max(h.target || 1, durationMin || 1) : 1;
-        await db
-          .prepare(
-            'INSERT INTO logs (habit_id, email, date, value) VALUES (?,?,?,?) ON CONFLICT(habit_id, email, date) DO UPDATE SET value = excluded.value'
-          )
-          .bind(h.id, email, date, val)
-          .run();
-      }
-
-      return json({ ok: true, synced: { email, date, title, duration_min: durationMin, calories }, auto_checked: matchedHabits.length });
+      const { synced, auto_checked } = await saveWorkouts(db, email, [body]);
+      const w = synced[0];
+      return json({ ok: true, synced: { email, date: w.date, title: w.title, duration_min: w.durationMin, calories: w.calories }, auto_checked });
     } catch (e) {
       return json({ error: 'Gagal menyimpan data olahraga.' }, 500);
     }
@@ -230,13 +255,22 @@ async function handleApi(request, env, pathParts) {
           .bind(since, email)
           .all()
       ).results;
-      const workouts = (await db.prepare('SELECT * FROM workouts ORDER BY date DESC, id DESC LIMIT 30').all()).results;
+      const workouts = (await db.prepare('SELECT * FROM workouts ORDER BY date DESC, id DESC LIMIT 60').all()).results;
       const recipes = (await db.prepare('SELECT id, name, categories, instructions, serves, calories_per_serve FROM recipes WHERE owner IN ("*", ?) ORDER BY name').bind(email).all()).results;
       return json({ me: email, items, habits, logs, workouts, recipes });
     }
 
+    if (res === 'workouts' && method === 'POST') {
+      const list = Array.isArray(body.workouts) ? body.workouts : [body];
+      if (!list.length || list.length > 500) {
+        return json({ error: 'Jumlah latihan tidak valid (maksimal 500 per impor).' }, 400);
+      }
+      const { synced, auto_checked } = await saveWorkouts(db, email, list);
+      return json({ ok: true, count: synced.length, auto_checked });
+    }
+
     if (res === 'workouts' && id && method === 'DELETE') {
-      await db.prepare('DELETE FROM workouts WHERE id = ?').bind(Number(id)).run();
+      await db.prepare('DELETE FROM workouts WHERE id = ? AND email = ?').bind(Number(id), email).run();
       return json({ ok: true });
     }
 
