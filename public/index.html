@@ -225,7 +225,7 @@ function drawHabit(){
   <div class="fil">${[['','Semua'],...SLOTS_H].map(([k,l])=>`<button class="${slotFilter===k?'on':''}" onclick="hSlot('${k}')">${l}</button>`).join('')}</div>
   ${hs.length?'':'<div class="card" style="margin-top:14px"><b>Belum ada habit</b><div class="mut" style="margin-top:4px">Tekan tombol + di pojok kanan bawah untuk membuat, misalnya minum kreatin.</div></div>'}
   ${groups}${dn.length?`<div class="gl">Selesai</div><div class="hgrid">${dn.map(h=>hcard(h)).join('')}</div>`:''}
-  <h2 style="margin-top:28px">Olahraga</h2><div class="duo">${workoutChart()}</div>${workoutTable(5)}`;
+  <div class="row" style="margin-top:28px;margin-bottom:10px;flex-wrap:wrap"><h2 class="sp" style="margin:0">Olahraga</h2><button onclick="workoutForm()">+ Catat</button><button class="p" onclick="hevyImportForm()">Import Hevy CSV</button></div><div class="duo">${workoutChart()}</div>${workoutTable(10)}`;
   const st=$('#dstrip');if(st)st.scrollLeft=stripLeft==null?st.scrollWidth:stripLeft;
 }
 /* form habit (sheet) */
@@ -265,7 +265,7 @@ function workoutChart(){
   const tot=days.reduce((s,d)=>s+wmin(S.me,d),0),n=days.filter(d=>wmin(S.me,d)>0).length;
   return `<div class="card"><div class="row"><b class="sp">Olahraga 7 hari terakhir</b><span class="lg"><i class="sw me"></i>Kamu${partner?' <i class="sw ot"></i>Pasangan':''}</span></div>
   <div class="plot">${cols}</div><div class="lbls">${days.map(d=>`<span>${dayLbl(d)}</span>`).join('')}</div>
-  <div class="mut" style="margin-top:8px">${(S.workouts||[]).length?`${n} hari latihan, total ${tot} menit (batang dalam menit).`:'Belum ada data. Latihan dari Hevy akan muncul otomatis.'}</div></div>`;
+  <div class="mut" style="margin-top:8px">${(S.workouts||[]).length?`${n} hari latihan, total ${tot} menit (batang dalam menit).`:'Belum ada data. Catat manual atau klik Import Hevy CSV.'}</div></div>`;
 }
 function workoutTable(lim){
   const ws=(S.workouts||[]).slice(0,lim||99);
@@ -337,6 +337,7 @@ nav();load();
 <script src="/recipes.js"></script>
 <script src="/dreams.js"></script>
 <script src="/habitui.js"></script>
+<script src="/workouts.js"></script>
 <script>
 /* Food = Meal plan + Resep dalam satu tab */
 (() => {
@@ -346,10 +347,3 @@ nav();load();
   render = () => {
     _render();
     if (tab === 'meal' || tab === 'recipes') $('#app').insertAdjacentHTML('afterbegin', `<div class="seg"><button class="${tab === 'meal' ? 'on' : ''}" onclick="go('meal')">Meal plan</button><button class="${tab === 'recipes' ? 'on' : ''}" onclick="go('recipes')">Resep</button></div>`);
-  };
-  nav();
-})();
-</script>
-<script src="/dash.js"></script>
-</body>
-</html>
