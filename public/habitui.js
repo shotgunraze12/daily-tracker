@@ -318,6 +318,131 @@
     }
   };
 
+  function compressImage(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxW = 900;
+          const scale = img.width > maxW ? maxW / img.width : 1;
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const cv = document.createElement('canvas');
+          cv.width = w; cv.height = h;
+          cv.getContext('2d').drawImage(img, 0, 0, w, h);
+          let out = cv.toDataURL('image/jpeg', 0.72);
+          if (out.length > 420000) out = cv.toDataURL('image/jpeg', 0.5);
+          if (out.length > 440000) reject(new Error('Ukuran gambar terlalu besar setelah dikompres.'));
+          else resolve(out);
+        } catch (err) { reject(err); }
+        finally { URL.revokeObjectURL(url); }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('File bukan gambar yang valid.')); };
+      img.src = url;
+    });
+  }
+
+  let shotDataUrl = '';
+  window.workoutShotForm = () => {
+    shotDataUrl = '';
+    const d = typeof selDate === 'string' && selDate ? selDate : today();
+    $('#panel').innerHTML = `<h2>Upload Screenshot Workout</h2>
+    <div class="mut" style="margin-bottom:10px">Upload screenshot hasil workout (Hevy, Strava, Apple Watch, dll). Foto disimpan sebagai bukti sah &amp; otomatis mencentang habit olahraga.</div>
+    <input id="ws-file" type="file" accept="image/*" style="padding:10px">
+    <div id="ws-prev" style="margin-top:10px"></div>
+    <div id="ws-info" class="mut" style="margin-top:6px"></div>
+    <div class="lab">Detail latihan</div>
+    <input id="ws-title" placeholder="Jenis latihan (misal Push Day, Lari 5K)" autocomplete="off">
+    <div class="grid" style="margin-top:8px">
+      <input id="ws-date" type="date" value="${d}">
+      <input id="ws-dur" type="number" min="0" placeholder="Durasi (menit)" value="45">
+    </div>
+    <input id="ws-cal" type="number" min="0" placeholder="Kalori terbakar (opsional, kkal)">
+    <div id="ws-err" style="color:var(--warn);margin-top:8px;font-size:14px"></div>
+    <div class="row" style="margin-top:18px">
+      <button type="button" id="ws-go" class="p sp" disabled onclick="workoutShotSave()">Simpan sebagai sah</button>
+      <button type="button" onclick="closeSheet()">Batal</button>
+    </div>`;
+
+    $('#ws-file').addEventListener('change', async (e) => {
+      $('#ws-err').textContent = '';
+      $('#ws-info').textContent = '';
+      shotDataUrl = '';
+      const btn = $('#ws-go');
+      btn.disabled = true;
+      const f = e.target.files?.[0];
+      if (!f) { $('#ws-prev').innerHTML = ''; return; }
+      try {
+        $('#ws-info').textContent = 'Memproses gambar...';
+        shotDataUrl = await compressImage(f);
+        $('#ws-prev').innerHTML = `<img src="${shotDataUrl}" alt="Preview screenshot" style="width:100%;max-height:220px;object-fit:contain;border-radius:12px;border:1px solid var(--line);background:var(--bg)">`;
+        btn.disabled = false;
+        $('#ws-info').textContent = 'Mencoba membaca detail dari screenshot...';
+        const res = await api('POST', 'workout-ocr', { image: shotDataUrl }).catch(() => ({ manual: true }));
+        if (res?.parsed) {
+          if (res.parsed.title && !$('#ws-title').value.trim()) $('#ws-title').value = res.parsed.title;
+          if (res.parsed.date) $('#ws-date').value = res.parsed.date;
+          if (res.parsed.duration_min) $('#ws-dur').value = res.parsed.duration_min;
+          if (res.parsed.calories) $('#ws-cal').value = res.parsed.calories;
+          $('#ws-info').textContent = 'Detail terbaca otomatis—silakan cek lalu klik Simpan sebagai sah.';
+        } else {
+          $('#ws-info').textContent = 'Screenshot siap dilampirkan. Cek judul & durasi di bawah lalu simpan.';
+          if (!$('#ws-title').value.trim()) $('#ws-title').focus();
+        }
+      } catch (err) {
+        $('#ws-err').textContent = err.message || 'Gagal memproses gambar.';
+        $('#ws-prev').innerHTML = '';
+        $('#ws-info').textContent = '';
+      }
+    });
+    $('#sheet').hidden = false;
+  };
+
+  window.workoutShotSave = async () => {
+    if (!shotDataUrl) return ($('#ws-err').textContent = 'Pilih screenshot terlebih dahulu.');
+    const title = $('#ws-title').value.trim() || 'Workout (Screenshot)';
+    const btn = $('#ws-go');
+    btn.disabled = true;
+    btn.textContent = 'Menyimpan...';
+    $('#ws-err').textContent = '';
+    try {
+      const date = $('#ws-date').value || today();
+      const duration_min = Math.max(0, Math.round(+$('#ws-dur').value || 0));
+      const calories = Math.max(0, Math.round(+$('#ws-cal').value || 0));
+      await api('POST', 'workouts', {
+        date,
+        title,
+        duration_min,
+        calories,
+        source: 'Screenshot',
+        ext_id: `${date}_shot_${Date.now()}`,
+        proof_image: shotDataUrl,
+      });
+      closeSheet();
+      await load();
+    } catch (err) {
+      $('#ws-err').textContent = err.message || 'Gagal menyimpan bukti workout.';
+      btn.disabled = false;
+      btn.textContent = 'Simpan sebagai sah';
+    }
+  };
+
+  window.viewWorkoutProof = async (id) => {
+    const w = (S.workouts || []).find(x => x.id === id);
+    $('#panel').innerHTML = `<h2>${esc(w?.title || 'Bukti Workout')}</h2>
+    <div class="mut" style="margin-bottom:12px">${w ? `${fmt(w.date)} · ${w.duration_min || 0} mnt${w.calories ? ` · ${w.calories} kkal` : ''}` : ''}</div>
+    <div id="vp-body" class="mut">Memuat foto bukti...</div>
+    <div class="row" style="margin-top:18px"><button type="button" class="p sp" onclick="closeSheet()">Tutup</button></div>`;
+    $('#sheet').hidden = false;
+    try {
+      const r = await api('GET', 'workouts/' + id);
+      $('#vp-body').innerHTML = `<img src="${r.image}" alt="Bukti workout" style="width:100%;max-height:65vh;object-fit:contain;border-radius:14px;border:1px solid var(--line);background:var(--bg)">`;
+    } catch (err) {
+      $('#vp-body').innerHTML = `<span style="color:var(--warn)">${esc(err.message || 'Gagal memuat bukti.')}</span>`;
+    }
+  };
+
   drawHabit = () => {
     const hs = S.habits, d = selDate, t = today(), n = hs.filter(h => isDone(h, d)).length, pct = hs.length ? n / hs.length * 100 : 0;
     const Name = S.me.split('@')[0].replace(/^./, c => c.toUpperCase());
@@ -337,7 +462,7 @@
     <div class="mh"><button aria-label="Bulan sebelumnya" onclick="hMonth(-1)">‹</button><b class="sp">${monthLabel(calMonth)}</b><button aria-label="Bulan berikutnya" onclick="hMonth(1)" ${calMonth >= thisMonth() ? 'disabled' : ''}>›</button></div>
     ${hs.length ? '' : '<div class="card" style="margin-top:14px"><b>Belum ada habit</b><div class="mut" style="margin-top:4px">Tekan tombol + di pojok kanan bawah untuk membuat, misalnya minum kreatin.</div></div>'}
     ${groups}${dn.length ? `<div class="gl">Selesai</div><div class="hgrid">${dn.map(h => hcard(h)).join('')}</div>` : ''}
-    <div class="row" style="margin-top:28px;margin-bottom:10px;flex-wrap:wrap"><h2 class="sp" style="margin:0">Olahraga</h2><button type="button" onclick="workoutForm()">+ Catat</button><button type="button" class="p" onclick="hevyImportForm()">Import Hevy CSV</button></div><div class="duo">${workoutChart()}</div>${workoutTable(10)}`;
+    <div class="row" style="margin-top:28px;margin-bottom:10px;flex-wrap:wrap"><h2 class="sp" style="margin:0">Olahraga</h2><button type="button" onclick="workoutForm()">+ Catat</button><button type="button" onclick="workoutShotForm()">Upload Screenshot</button><button type="button" class="p" onclick="hevyImportForm()">Import Hevy CSV</button></div><div class="duo">${workoutChart()}</div>${workoutTable(10)}`;
     const st = $('#dstrip'); if (st) st.scrollLeft = stripLeft == null ? st.scrollWidth : stripLeft;
   };
 
