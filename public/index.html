@@ -225,7 +225,7 @@ function drawHabit(){
   <div class="fil">${[['','Semua'],...SLOTS_H].map(([k,l])=>`<button class="${slotFilter===k?'on':''}" onclick="hSlot('${k}')">${l}</button>`).join('')}</div>
   ${hs.length?'':'<div class="card" style="margin-top:14px"><b>Belum ada habit</b><div class="mut" style="margin-top:4px">Tekan tombol + di pojok kanan bawah untuk membuat, misalnya minum kreatin.</div></div>'}
   ${groups}${dn.length?`<div class="gl">Selesai</div><div class="hgrid">${dn.map(h=>hcard(h)).join('')}</div>`:''}
-  <div class="row" style="margin-top:28px;margin-bottom:10px;flex-wrap:wrap"><h2 class="sp" style="margin:0">Olahraga</h2><button onclick="workoutForm()">+ Catat</button><button class="p" onclick="hevyImportForm()">Import Hevy CSV</button></div><div class="duo">${workoutChart()}</div>${workoutTable(10)}`;
+  <div class="row" style="margin-top:28px;margin-bottom:10px;flex-wrap:wrap"><h2 class="sp" style="margin:0">Olahraga</h2><button type="button" onclick="workoutForm()">+ Catat</button><button type="button" onclick="workoutShotForm()">Upload Screenshot</button><button type="button" class="p" onclick="hevyImportForm()">Import Hevy CSV</button></div><div class="duo">${workoutChart()}</div>${workoutTable(10)}`;
   const st=$('#dstrip');if(st)st.scrollLeft=stripLeft==null?st.scrollWidth:stripLeft;
 }
 /* form habit (sheet) */
@@ -265,12 +265,12 @@ function workoutChart(){
   const tot=days.reduce((s,d)=>s+wmin(S.me,d),0),n=days.filter(d=>wmin(S.me,d)>0).length;
   return `<div class="card"><div class="row"><b class="sp">Olahraga 7 hari terakhir</b><span class="lg"><i class="sw me"></i>Kamu${partner?' <i class="sw ot"></i>Pasangan':''}</span></div>
   <div class="plot">${cols}</div><div class="lbls">${days.map(d=>`<span>${dayLbl(d)}</span>`).join('')}</div>
-  <div class="mut" style="margin-top:8px">${(S.workouts||[]).length?`${n} hari latihan, total ${tot} menit (batang dalam menit).`:'Belum ada data. Catat manual atau klik Import Hevy CSV.'}</div></div>`;
+  <div class="mut" style="margin-top:8px">${(S.workouts||[]).length?`${n} hari latihan, total ${tot} menit (batang dalam menit).`:'Belum ada data. Catat manual, upload screenshot, atau import CSV Hevy.'}</div></div>`;
 }
 function workoutTable(lim){
   const ws=(S.workouts||[]).slice(0,lim||99);
   if(!ws.length)return '';
-  const rows=ws.map(w=>`<tr><td>${fmt(w.date)}</td><td><b>${esc(w.title)}</b><div class="mut">${w.email===S.me?'Kamu':'Pasangan'}, ${esc(w.source)}</div></td><td>${w.duration_min||0} mnt</td><td>${w.calories||0} kkal</td><td>${w.email===S.me?`<button class="x" onclick="delWorkout(${w.id})">Hapus</button>`:''}</td></tr>`).join('');
+  const rows=ws.map(w=>`<tr><td>${fmt(w.date)}</td><td><b>${esc(w.title)}</b>${w.has_proof?' <span class="tag" style="margin:0 0 0 6px;font-size:12px">✓ Sah</span>':''}<div class="mut">${w.email===S.me?'Kamu':'Pasangan'}, ${esc(w.source)}</div></td><td>${w.duration_min||0} mnt</td><td>${w.calories||0} kkal</td><td style="white-space:nowrap">${w.has_proof?`<button type="button" class="x" onclick="viewWorkoutProof(${w.id})">Lihat bukti</button>`:''}${w.email===S.me?`<button type="button" class="x" onclick="delWorkout(${w.id})">Hapus</button>`:''}</td></tr>`).join('');
   return `<div class="card"><div class="tw"><table><thead><tr><th>Tanggal</th><th>Latihan</th><th>Durasi</th><th>Kalori</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 
