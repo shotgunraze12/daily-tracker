@@ -337,7 +337,6 @@ nav();load();
 <script src="/recipes.js"></script>
 <script src="/dreams.js"></script>
 <script src="/habitui.js"></script>
-<script src="/workouts.js"></script>
 <script>
 /* Food = Meal plan + Resep dalam satu tab */
 (() => {
@@ -347,3 +346,10 @@ nav();load();
   render = () => {
     _render();
     if (tab === 'meal' || tab === 'recipes') $('#app').insertAdjacentHTML('afterbegin', `<div class="seg"><button class="${tab === 'meal' ? 'on' : ''}" onclick="go('meal')">Meal plan</button><button class="${tab === 'recipes' ? 'on' : ''}" onclick="go('recipes')">Resep</button></div>`);
+  };
+  nav();
+})();
+</script>
+<script src="/dash.js"></script>
+</body>
+</html>
